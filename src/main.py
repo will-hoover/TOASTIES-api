@@ -5,10 +5,17 @@ import uvicorn
 
 import services.toasties_service as toasties
 import services.pantry_service as pantry
+import services.admin_service as admin
+
 from db.model import Scoresheet, Toast, Player
+from utils.types import AdminRequest
 from db.db import lifespan
 
 app = FastAPI(lifespan=lifespan)
+
+async def check_auth(password: str, headers: dict[str, str]):
+    if not await admin.is_authenticated(password):
+        raise HTTPException(401, "Admin password is incorrect", headers=headers)
 
 @app.get("/")
 async def root():
@@ -24,8 +31,11 @@ async def current_toast(response: Response):
     return current
 
 @app.post("/start")
-async def start_toast(toast: Toast, response: Response):
+async def start_toast(toast_request: AdminRequest[Toast], response: Response):
     response.headers['Access-Control-Allow-Origin'] = "*"
+    await check_auth(toast_request.password, response.headers)
+
+    toast = toast_request.payload
     new_id = await toasties.start_toast(toast)
     if new_id == -1:
         raise HTTPException(409, "Cannot start a new toast while another is live", headers=response.headers)
@@ -36,6 +46,8 @@ async def start_toast(toast: Toast, response: Response):
 
 @app.options("/start")
 @app.options("/scoresheet")
+@app.options("/pantry/player")
+@app.options("/pantry/pc_enable")
 async def preflight():
     headers = {
         'Access-Control-Allow-Origin': '*',
@@ -45,8 +57,10 @@ async def preflight():
     return Response(status_code=204, headers=headers)
 
 @app.post("/end")
-async def finish_toast(response: Response):
+async def finish_toast(request: AdminRequest[None], response: Response):
     response.headers['Access-Control-Allow-Origin'] = "*"
+    await check_auth(request.password, response.headers)
+
     code = await toasties.end_toast()
     if code == -1:
         raise HTTPException(404, "Buttered Toast is not live", headers=response.headers)
@@ -118,12 +132,15 @@ async def get_last_roster(room: int, response: Response):
 
 @app.post("/pantry/loadsheet")
 async def load_sheet(ids: dict):
-    # We shouldn't need this one
+    # To be implemented
     pass
 
 @app.post("/pantry/player")
 async def add_player(player: Player, response: Response):
     response.headers['Access-Control-Allow-Origin'] = "*"
+    if not await admin.can_add_players():
+        return
+    
     pid = await pantry.add_player(player)
     response.status_code = 201
     return {
@@ -134,7 +151,24 @@ async def add_player(player: Player, response: Response):
 async def get_players(response: Response, since: int | None = None):
     response.headers['Access-Control-Allow-Origin'] = "*"
     players = await pantry.get_players(since)
+    for i in range(len(players)):
+        players[i] = players[i].model_dump(by_alias=False)
+
     return players
+
+@app.get("/pantry/pc_enabled")
+async def get_player_creation_allowed(response: Response):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    allowed = await admin.can_add_players()
+    return { "allowed": allowed }
+
+@app.post("/pantry/pc_enable")
+async def toggle_player_creation_allowed(request: AdminRequest[None], response: Response):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    await check_auth(request.password, response.headers)
+
+    new_value = await admin.toggle_add_players()
+    return { "allowed": new_value}
 
 @app.get("/pantry/toasts")
 async def get_toasts(response: Response, content: Literal["Academic", "Trash"] | None = None):
