@@ -45,6 +45,7 @@ async def start_toast(toast_request: AdminRequest[Toast], response: Response):
     return { "number": toast.number, "id": str(new_id) }
 
 @app.options("/start")
+@app.options("/end")
 @app.options("/scoresheet")
 @app.options("/pantry/player")
 @app.options("/pantry/pc_enable")
