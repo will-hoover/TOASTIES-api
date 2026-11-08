@@ -5,19 +5,28 @@ Analysis functions for reading scoresheets and combining stats.
 from db.model import Scoresheet, Statline, OverallStatline
 
 class PacketStats:
+    """
+    Tracks player stats from a single packet including points for reading and writing.
+    Stats can be from one or multiple rooms and can be merged with other PacketStats instances.
+
+    Attributes:
+    - writer: The packet writer id (or "Overall" for all stats)
+    - stats: A dictionary that maps a player id to their packet statline. There is a statline for
+    every room member, including reader/writer when applicable.
+    """
 
     def __init__(self, s: Scoresheet, overall = False):
         self.writer = s.writer
-        self.room = s.room
         if overall:
             self.writer = "Overall"
         self.stats : dict[str, Statline] = dict()
         questions = len(s.questions)
+        print("Getting stats from", s.writer, s.reader)
 
-        if self.room == 1:
-            self.stats[s.writer] = Statline(name=s.writer, written=questions)
-        if s.reader != None:
+        if s.reader != None: 
             self.stats[s.reader] = Statline(name=s.reader, read=questions)
+        else: # Only give writer points in the room they read - i.e. writer should only get writing points once
+            self.stats[s.writer] = Statline(name=s.writer, written=questions)
         for player in s.roster:
             self.stats[player] = Statline(name=player, played=questions)
 
@@ -29,8 +38,6 @@ class PacketStats:
         for player in new.stats:
             if player not in self.stats:
                 self.stats[player] = Statline(name=player)
-            if new.room != 1 and new.stats[player].written > 0:
-                continue
             self.stats[player].add_stats(new.stats[player])
 
     def sorted_stats(self):
