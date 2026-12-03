@@ -1,120 +1,55 @@
-"""
-API for requests from the TOASTIES.
-"""
-
-from typing import Annotated
-
-from fastapi import FastAPI, Query, HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
+from typing import Literal
 import uvicorn
 
-from actions.registry import Registry
-from actions.sheets import *
-from utils.anal import *
-from utils.sheet_updates import *
-from utils.types import Scoresheet
+import services.toasties_service as toasties
+import services.pantry_service as pantry
+import services.admin_service as admin
 
-app = FastAPI()
-REGISTRY = Registry()
+from db.model import Scoresheet, Toast, Player
+from utils.types import AdminRequest
+from db.db import lifespan
 
-def get_room_stats(number: int):
-    scores_id = REGISTRY.scoresheet_id(number)
-    writers = get_sheet_names(scores_id)
-    if len(writers) == 1 and writers[0] == "Sheet1":
-        return {
-            "writers": [],
-            "statsheets": []
-        }
-    ranges = [get_scoresheet_values(name) for name in writers]
-    scoresheet_list = [batch_get_values(scores_id, ranges)]
-    all_stats = scoresheet_anal(writers, scoresheet_list)
-    values_batch_update(REGISTRY.statsheet_id(number), write_stats_json(writers, all_stats))
-    return {
-        "writers": writers,
-        "statsheets": all_stats
-        }
+app = FastAPI(lifespan=lifespan)
 
-def get_combined_stats():
-    combined_id = REGISTRY.combined()
-    ids = REGISTRY._scoresheets
-    writers_lists = [get_sheet_names(id) for id in ids]
-    writers = writers_lists[0]
-    for lst in writers_lists:
-        if len(lst) < len(writers):
-            writers = lst
-    ranges = [get_scoresheet_values(name) for name in writers]
-    room_sheets = [batch_get_values(id, ranges) for id in ids]
-    all_stats = scoresheet_anal(writers, room_sheets, REGISTRY.rooms())
-    values_batch_update(combined_id, write_stats_json(writers, all_stats))
-    return {
-        "writers": writers,
-        "statsheets": all_stats
-        }
+async def check_auth(password: str, headers: dict[str, str]):
+    if not await admin.is_authenticated(password):
+        raise HTTPException(401, "Admin password is incorrect", headers=headers)
 
 @app.get("/")
 async def root():
     return {"message": "Hello World"}
 
-@app.post("/addroom")
-async def addroom(response: Response, id: str | None = None):
+@app.get("/toast")
+async def current_toast(response: Response):
     response.headers['Access-Control-Allow-Origin'] = "*"
-    REGISTRY.add_room(id)
-    return {"new room number": REGISTRY.rooms()}
+    current = await toasties.get_live_toast()
+    if current is None:
+        raise HTTPException(404, "Buttered Toast is not live. Please start a Toast.", headers=response.headers)
+    current = current.model_dump(by_alias=False)
+    return current
 
-@app.get("/rooms")
-async def rooms(response: Response):
+@app.post("/start")
+async def start_toast(toast_request: AdminRequest[Toast], response: Response):
     response.headers['Access-Control-Allow-Origin'] = "*"
-    return {"rooms": REGISTRY.rooms()}
+    await check_auth(toast_request.password, response.headers)
 
-@app.get("/stats/{room_number}")
-async def room_stats(room_number: int, response: Response):
-    response.headers['Access-Control-Allow-Origin'] = "*"
-    if room_number > REGISTRY.rooms():
-        return HTTPException(404, "No room with that number exists")
-    elif room_number == 0:
-        return get_combined_stats()
-    return get_room_stats(room_number)
-
-@app.post("/submitpacket/{room}")
-async def add_packet_results(room: int, writer: Annotated[str, Query(max_length=30)], results: Scoresheet, response: Response):
-    response.headers['Access-Control-Allow-Origin'] = "*"
+    toast = toast_request.payload
+    new_id = await toasties.start_toast(toast)
+    if new_id == -1:
+        raise HTTPException(409, "Cannot start a new toast while another is live", headers=response.headers)
+    if new_id == -2:
+        raise HTTPException(409, "That Toast already happened!", headers=response.headers)
     response.status_code = 201
-    if writer not in get_sheet_names(REGISTRY.scoresheet_id(room)):
-        spreadsheet_batch_update(REGISTRY.scoresheet_id(room), [add_sheet(writer)])
-        spreadsheet_batch_update(REGISTRY.statsheet_id(room), [add_sheet(writer)])
-    if writer not in get_sheet_names(REGISTRY.combined()):
-        spreadsheet_batch_update(REGISTRY.combined(), [add_sheet(writer)])
-    values_batch_update(REGISTRY.scoresheet_id(room), [write_scoresheet_json(writer, results)])
-    return response
+    return { "number": toast.number, "id": str(new_id) }
 
-@app.get("/roster/{room}")
-async def get_last_roster(room: int, response: Response):
-    response.headers['Access-Control-Allow-Origin'] = "*"
-    sheet_id = REGISTRY.scoresheet_id(room)
-    writers = get_sheet_names(sheet_id)
-    if len(writers) == 0:
-        return { "roster": [] }
-    stuff = batch_get_values(sheet_id, [get_roster(writers[-1])])[0]
-    unique_players = []
-    for name in stuff:
-        if len(name) > 0 and name[0] not in unique_players:
-            unique_players.append(name[0])
-    return { "roster": unique_players }
-
-@app.post("/loadsheets")
-async def load_sheets(ids: dict):
-    """
-    This call will load the ids of previously populated scoresheets and statsheets into the registry. For testing
-    purposes or crash recovery.
-    """
-    REGISTRY._scoresheets = ids["scoresheets"]
-    REGISTRY._statsheets = ids["statsheets"]
-    REGISTRY._combined = ids["combined"]
-    REGISTRY._rooms = len(ids["scoresheets"])
-    return {"message": "success"}
-
-@app.options("/submitpacket/{room}")
-async def submit_preflight(room: int):
+@app.options("/start")
+@app.options("/end")
+@app.options("/scoresheet")
+@app.options("/pantry/player")
+@app.options("/pantry/pc_enable")
+async def preflight():
     headers = {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'POST, GET, DELETE, OPTIONS',
@@ -122,5 +57,131 @@ async def submit_preflight(room: int):
     }
     return Response(status_code=204, headers=headers)
 
+@app.post("/end")
+async def finish_toast(request: AdminRequest[None], response: Response):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    await check_auth(request.password, response.headers)
+
+    code = await toasties.end_toast()
+    if code == -1:
+        raise HTTPException(404, "Buttered Toast is not live", headers=response.headers)
+    if code == 0:
+        raise HTTPException(500, "Update failed", headers=response.headers)
+    response.status_code = 204
+
+@app.get("/rooms")
+async def rooms(response: Response, toast: str | None = None):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    rooms = await toasties.get_rooms(toast)
+    if rooms is None:
+        raise HTTPException(404, "Toast des not exist", headers=response.headers)
+    return {
+        "rooms": rooms
+    }
+
+@app.post("/addroom")
+async def addroom(response: Response):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    code = await toasties.add_room()
+    if code == -1:
+        raise HTTPException(409, "Buttered Toast is not live", headers=response.headers)
+    if code == 0:
+        raise HTTPException(404, "Toast does not exist", headers=response.headers)
+    rooms = await toasties.get_rooms()
+    return {
+        "rooms": rooms
+    }
+
+@app.post("/scoresheet")
+async def add_scoresheet(results: Scoresheet, response: Response):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    code = await toasties.add_scoresheet(results)
+    if code == -1:
+        raise HTTPException(409, "Specified Toast is not live", headers=response.headers)
+    response.status_code = 201
+
+@app.get("/stats/{room_number}")
+async def room_stats(room_number: int, response: Response):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    stats = await toasties.get_stats(room=room_number)
+    if stats == None:
+        raise HTTPException(404, "Buttered Toast is not live", headers=response.headers)
+    return stats
+
+@app.get("/pantry/stats/{toast}")
+@app.get("/stats")
+async def combined_stats(response: Response, toast: str | None = None):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    stats = await toasties.get_stats(toast=toast)
+    if stats == None:
+        raise HTTPException(404, "Buttered Toast is not live", headers=response.headers)
+    return stats
+
+@app.get("/pantry/stats")
+async def get_all_stats(content: Literal["Academic", "Trash"], response: Response):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    stats = await pantry.get_all_stats(content)
+    return stats
+
+@app.get("/roster/{room}")
+async def get_last_roster(room: int, response: Response):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    roster = await toasties.get_last_roster(room)
+    if roster is None:
+        return []
+    return roster
+
+@app.post("/pantry/loadsheet")
+async def load_sheet(ids: dict):
+    # To be implemented
+    pass
+
+@app.post("/pantry/player")
+async def add_player(player: Player, response: Response):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    if not await admin.can_add_players():
+        return
+    
+    pid = await pantry.add_player(player)
+    response.status_code = 201
+    return {
+        "id": pid
+    }
+
+@app.get("/pantry/players")
+async def get_players(response: Response, since: int | None = None):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    players = await pantry.get_players(since)
+    for i in range(len(players)):
+        players[i] = players[i].model_dump(by_alias=False)
+
+    return players
+
+@app.get("/pantry/pc_enabled")
+async def get_player_creation_allowed(response: Response):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    allowed = await admin.can_add_players()
+    return { "allowed": allowed }
+
+@app.post("/pantry/pc_enable")
+async def toggle_player_creation_allowed(request: AdminRequest[None], response: Response):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    await check_auth(request.password, response.headers)
+
+    new_value = await admin.toggle_add_players()
+    return { "allowed": new_value}
+
+@app.get("/pantry/toasts")
+async def get_toasts(response: Response, content: Literal["Academic", "Trash"] | None = None):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    toasts = await pantry.get_toasts(content)
+    return toasts
+
+@app.get("/pantry/playerstats/{player}")
+async def get_player_stats(player: str, response: Response):
+    response.headers['Access-Control-Allow-Origin'] = "*"
+    player_stats = await pantry.get_player_stats(player)
+    return player_stats
+
 if __name__ == "__main__":
-    uvicorn.run("main:app", log_level="info", reload=True, host="10.117.37.14", port=8000)
+    uvicorn.run("main:app", log_level="info", reload=True, host="localhost", port=8000)

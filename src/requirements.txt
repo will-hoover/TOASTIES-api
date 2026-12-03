@@ -3,3 +3,6 @@ uvicorn==0.27.0
 google-api-python-client
 google-auth-httplib2
 google-auth-oauthlib
+pymongo
+python-dotenv
+pwdlib[argon2]

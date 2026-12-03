@@ -1,8 +1,12 @@
 from pydantic import BaseModel
-from typing import List
+from typing import List, Generic, TypeVar, Optional
 
 # API input classes
+T = TypeVar("T")
 
+class AdminRequest(BaseModel, Generic[T]):
+    password: str
+    payload: Optional[T] = None
 class Buzz(BaseModel):
     player: str
     points: int
