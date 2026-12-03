@@ -31,11 +31,6 @@ if __name__ == "__main__":
             "live": False
         }
     ])
-    db["app_settings"].insert_one({
-        "_id": "global_config",
-        "admin_key": hasher.hash("Groppler Zorn"),
-        "allow_player_creation": False,
-    })
     db["Players"].insert_many([
         {
             "firstName": "Will",
