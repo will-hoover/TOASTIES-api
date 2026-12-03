@@ -35,7 +35,7 @@ class Scoresheet(BaseModel):
     questions: list[list[Buzz]]
     timestamp: datetime = datetime.now() # required for most recent roster call
 
-    def player_statline(self, player: str) -> Statline:
+    def player_statline(self, player: str):
         if self.writer == player and self.room == 1:
             return Statline(name=player, written=len(self.questions))
         if self.reader == player:
@@ -73,7 +73,7 @@ class Statline(BaseModel):
         elif value == -5:
             self.negs += 1
 
-    def add_stats(self, stats: Statline):
+    def add_stats(self, stats):
         self.played += stats.played
         self.powers += stats.powers
         self.gets += stats.gets
