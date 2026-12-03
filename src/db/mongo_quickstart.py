@@ -22,6 +22,11 @@ if __name__ == "__main__":
     db.create_collection("Toasts")
     db.create_collection("Scoresheets")
     db.create_collection("app_settings")
+    db["app_settings"].insert_one({
+            "_id": "global_config",
+            "admin_key": hasher.hash("Groppler Zorn"),
+            "allow_player_creation": False,
+        })
     db["Toasts"].insert_many([
         {
             "number": 1,

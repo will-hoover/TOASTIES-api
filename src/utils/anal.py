@@ -34,7 +34,7 @@ class PacketStats:
             for b in q:
                 self.stats[b.player].add_buzz(b.points)
 
-    def merge_stats(self, new: PacketStats):
+    def merge_stats(self, new):
         for player in new.stats:
             if player not in self.stats:
                 self.stats[player] = Statline(name=player)
