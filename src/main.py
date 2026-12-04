@@ -15,7 +15,7 @@ from db.db import lifespan
 app = FastAPI(lifespan=lifespan)
 
 origins = [
-    "https://vercel.app",
+    "https://butteredtoast-omega.vercel.app",
     "http://localhost:3000", 
 ]
 
